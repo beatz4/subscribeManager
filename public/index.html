@@ -330,7 +330,10 @@ header {
   background: var(--surface-2);
   color: var(--text-muted);
   font-family: 'Space Mono', monospace;
+  white-space: nowrap;
 }
+
+.sub-name, .sub-detail { overflow-wrap: anywhere; }
 
 .sub-detail {
   font-size: 13px;
@@ -629,22 +632,36 @@ header {
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* Click blocker */
-.click-blocker {
-  position: fixed;
-  inset: 0;
-  z-index: 9999;
-  cursor: wait;
-  display: none;
+.btn-file {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  padding: 8px 16px;
+  border-radius: 100px;
+  font-size: 13px;
+  cursor: pointer;
+  font-family: 'Noto Sans KR', sans-serif;
+  transition: all 0.2s;
 }
-.click-blocker.active { display: block; }
+
+.btn-file:hover, .btn-file:focus-within { border-color: var(--accent); color: var(--text); }
+.btn-file input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+
+.storage-note {
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+  padding: 0 20px 40px;
+}
 
 /* Responsive */
 @media (max-width: 600px) {
   .summary { grid-template-columns: repeat(2, 1fr); }
   .summary-card { padding: 18px; }
-  .summary-value { font-size: 26px; }
-  .sub-card { padding: 16px; }
+  .summary-value { font-size: 20px; }
+  .sub-card { padding: 16px; flex-wrap: wrap; }
+  .sub-info { flex: 1 1 calc(100% - 56px); }
+  .sub-price { padding-left: 56px; margin-right: auto; text-align: left; }
   .sub-icon { width: 40px; height: 40px; font-size: 18px; }
   .sub-price-value { font-size: 15px; }
   header { flex-direction: column; gap: 20px; align-items: stretch; }
@@ -700,13 +717,16 @@ header {
     <button class="filter-btn" data-filter="lifestyle" onclick="setFilter('lifestyle')" data-i18n="filterLifestyle">Lifestyle</button>
     <button class="filter-btn" data-filter="etc" onclick="setFilter('etc')" data-i18n="filterEtc">Other</button>
     <div class="filter-spacer"></div>
+    <button class="btn-file" onclick="exportSubs()" data-i18n="exportFile">Export</button>
+    <label class="btn-file"><span data-i18n="importFile">Import</span><input type="file" accept=".json,application/json" onchange="importSubs(event)"></label>
     <button class="btn-delete-all" onclick="deleteAll()" data-i18n="deleteAll">Delete All</button>
   </div>
 
   <div id="subList" class="sub-list">
-    <div class="loading"><div class="spinner"></div></div>
   </div>
 </div>
+
+<p class="storage-note" data-i18n="storageNote">Your list is saved only in this browser. Export a file to move it to another device.</p>
 
 <!-- Modal -->
 <div class="modal-overlay" id="modalOverlay">
@@ -791,17 +811,16 @@ header {
   </div>
 </div>
 
-<div class="click-blocker" id="clickBlocker"></div>
 <div class="toast" id="toast"></div>
 
 <script>
-const API = '/api';
+const STORAGE_KEY = 'subscriptions';
 let subscriptions = [];
 let currentFilter = 'all';
 let selectedColor = '#6c5ce7';
 let selectedActive = true;
 let currentLang = 'en';
-let isSaving = false;
+let loadFailed = false;
 
 // Translations
 const translations = {
@@ -845,7 +864,6 @@ const translations = {
     statusInactive: 'Inactive',
     cancel: 'Cancel',
     save: 'Save',
-    saving: 'Saving...',
     toastValidation: '⚠️ Please enter service name and price',
     toastDuplicate: '⚠️ A subscription with the same name and category already exists',
     toastAdded: '✅ Added successfully',
@@ -853,12 +871,16 @@ const translations = {
     toastSaveFail: '❌ Save failed: ',
     toastActivated: '🔔 Subscription activated',
     toastDeactivated: '🔕 Subscription deactivated',
-    toastToggleFail: '❌ Failed to change status',
     toastDeleted: '🗑️ Deleted',
-    toastDeleteFail: '❌ Delete failed',
     toastNoSubs: 'No subscriptions to delete',
     toastDeleteAll: '🗑️ All subscriptions deleted',
-    toastDeleteAllFail: '❌ Delete failed',
+    exportFile: 'Export',
+    importFile: 'Import',
+    storageNote: 'Your list is saved only in this browser. Export a file to move it to another device.',
+    loadFail: 'Could not read the saved list. Nothing has been changed.',
+    toastExported: '✅ Exported',
+    toastImportFail: '❌ This is not a valid subscription file',
+    toastImported: (added, skipped) => `✅ ${added} added${skipped ? `, ${skipped} skipped` : ''}`,
     confirmDelete: 'Delete this subscription?',
     catLabel: { entertainment: 'Enter.', productivity: 'Prod.', lifestyle: 'Lifestyle', etc: 'Other' },
     cycleLabel: { monthly: '/ mo', yearly: '/ yr', weekly: '/ wk' },
@@ -903,7 +925,6 @@ const translations = {
     statusInactive: '비활성',
     cancel: '취소',
     save: '저장',
-    saving: '저장 중...',
     toastValidation: '⚠️ 서비스명과 금액을 입력해주세요',
     toastDuplicate: '⚠️ 같은 이름과 카테고리의 구독이 이미 존재합니다',
     toastAdded: '✅ 추가되었습니다',
@@ -911,12 +932,16 @@ const translations = {
     toastSaveFail: '❌ 저장 실패: ',
     toastActivated: '🔔 구독 활성화',
     toastDeactivated: '🔕 구독 비활성화',
-    toastToggleFail: '❌ 상태 변경 실패',
     toastDeleted: '🗑️ 삭제되었습니다',
-    toastDeleteFail: '❌ 삭제에 실패했습니다',
     toastNoSubs: '삭제할 구독이 없습니다',
     toastDeleteAll: '🗑️ 전체 삭제되었습니다',
-    toastDeleteAllFail: '❌ 삭제에 실패했습니다',
+    exportFile: '내보내기',
+    importFile: '가져오기',
+    storageNote: '구독 목록은 이 브라우저에만 저장됩니다. 다른 기기로 옮기려면 파일로 내보내세요.',
+    loadFail: '저장된 목록을 읽지 못했습니다. 데이터는 바꾸지 않았습니다.',
+    toastExported: '✅ 내보냈습니다',
+    toastImportFail: '❌ 구독 목록 파일이 아닙니다',
+    toastImported: (added, skipped) => `✅ ${added}개 추가${skipped ? `, ${skipped}개 건너뜀` : ''}`,
     confirmDelete: '정말 삭제하시겠습니까?',
     catLabel: { entertainment: '엔터', productivity: '생산성', lifestyle: '라이프', etc: '기타' },
     cycleLabel: { monthly: '/ 월', yearly: '/ 년', weekly: '/ 주' },
@@ -952,151 +977,180 @@ document.querySelectorAll('.color-option').forEach(el => {
   });
 });
 
-// API calls
-async function fetchSubs() {
+// Storage: 목록은 이 브라우저의 localStorage에만 저장한다
+const CYCLES = ['monthly', 'yearly', 'weekly'];
+const CATEGORIES = ['entertainment', 'productivity', 'lifestyle', 'etc'];
+
+function generateId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+// 저장된 값이나 가져온 파일을 믿지 않고 형식을 맞춘다. 쓸 수 없는 항목이면 null
+function normalizeSub(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const name = String(raw.name ?? '').trim();
+  const price = Math.round(Number(raw.price));
+  if (!name || !(price > 0) || !Number.isSafeInteger(price)) return null;
+  const day = Math.round(Number(raw.billingDay));
+  return {
+    id: /^[a-z0-9]+$/i.test(raw.id) ? String(raw.id) : generateId(),
+    name,
+    price,
+    cycle: CYCLES.includes(raw.cycle) ? raw.cycle : 'monthly',
+    category: CATEGORIES.includes(raw.category) ? raw.category : 'etc',
+    billingDay: day >= 1 && day <= 31 ? day : 1,
+    emoji: String(raw.emoji || '📦').slice(0, 16),
+    color: /^#[0-9a-f]{6}$/i.test(raw.color) ? raw.color : '#6c5ce7',
+    memo: String(raw.memo ?? '').trim(),
+    active: raw.active !== false,
+  };
+}
+
+// 읽을 수 없으면 빈 목록으로 바꾸지 않고 예외를 던진다. 그래야 기존 데이터를 덮어쓰지 않는다
+function readSubs() {
+  const raw = localStorage.getItem(STORAGE_KEY);
+  if (raw === null) return [];
+  const data = JSON.parse(raw);
+  if (!Array.isArray(data)) throw new Error('Saved list is not an array');
+  return data.map(normalizeSub).filter(Boolean);
+}
+
+function loadSubs() {
   try {
-    const res = await fetch(`${API}/subscriptions`);
-    if (!res.ok) throw new Error('Failed to fetch');
-    subscriptions = await res.json();
+    subscriptions = readSubs();
+    loadFailed = false;
   } catch (e) {
-    console.error(e);
+    console.error('load error:', e);
     subscriptions = [];
+    loadFailed = true;
   }
   render();
 }
 
-async function saveSub() {
-  const saveBtn = document.querySelector('.btn-save');
-  saveBtn.onclick = null; // 큐에 쌓인 클릭 이벤트 즉시 무력화
+// 다른 탭의 변경을 덮어쓰지 않도록, 저장 직전에 다시 읽고 그 목록에 변경을 적용한다
+function updateSubs(change) {
+  try {
+    const next = change(readSubs());
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch (e) {
+    console.error('save error:', e);
+    showToast(t('toastSaveFail') + e.message);
+    return false;
+  }
+  loadSubs();
+  return true;
+}
 
-  if (isSaving) return;
+function isSameSub(a, b) {
+  return a.name.toLowerCase() === b.name.toLowerCase() && a.category === b.category;
+}
 
+function saveSub() {
   const id = document.getElementById('editId').value;
-  const data = {
-    name: document.getElementById('subName').value.trim(),
-    price: parseInt(document.getElementById('subPrice').value) || 0,
+  const data = normalizeSub({
+    id: id || generateId(),
+    name: document.getElementById('subName').value,
+    price: document.getElementById('subPrice').value,
     cycle: document.getElementById('subCycle').value,
     category: document.getElementById('subCategory').value,
-    billingDay: parseInt(document.getElementById('subBillingDay').value) || 1,
-    emoji: document.getElementById('subEmoji').value || '📦',
+    billingDay: document.getElementById('subBillingDay').value,
+    emoji: document.getElementById('subEmoji').value,
     color: selectedColor,
-    memo: document.getElementById('subMemo').value.trim(),
+    memo: document.getElementById('subMemo').value,
     active: selectedActive,
-  };
+  });
 
-  if (!data.name || !data.price) {
-    saveBtn.onclick = saveSub;
+  if (!data) {
     showToast(t('toastValidation'));
     return;
   }
-
-  const isDuplicate = subscriptions.some(s =>
-    s.id !== id &&
-    s.name.trim().toLowerCase() === data.name.toLowerCase() &&
-    s.category === data.category
-  );
-  if (isDuplicate) {
-    saveBtn.onclick = saveSub;
+  if (subscriptions.some(s => s.id !== id && isSameSub(s, data))) {
     showToast(t('toastDuplicate'));
     return;
   }
 
-  isSaving = true;
-  saveBtn.disabled = true;
-  saveBtn.textContent = t('saving');
+  const saved = updateSubs(subs => subs.some(s => s.id === data.id)
+    ? subs.map(s => s.id === data.id ? data : s)
+    : [...subs, data]);
+  if (!saved) return;
   closeModal();
-  document.getElementById('clickBlocker').classList.add('active');
-
-  try {
-    let res;
-    if (id) {
-      res = await fetch(`${API}/subscriptions/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
-      });
-    } else {
-      res = await fetch(`${API}/subscriptions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
-      });
-    }
-
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || `HTTP ${res.status}`);
-    }
-
-    await fetchSubs();
-    showToast(id ? t('toastUpdated') : t('toastAdded'));
-  } catch (e) {
-    console.error('saveSub error:', e);
-    showToast(t('toastSaveFail') + e.message);
-  } finally {
-    isSaving = false;
-    saveBtn.disabled = false;
-    saveBtn.textContent = t('save');
-    document.getElementById('clickBlocker').classList.remove('active');
-  }
+  showToast(id ? t('toastUpdated') : t('toastAdded'));
 }
 
-async function toggleSub(id) {
+function toggleSub(id) {
   const s = subscriptions.find(x => x.id === id);
   if (!s) return;
-  const newActive = s.active === false ? true : false;
-  try {
-    const res = await fetch(`${API}/subscriptions/${id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ active: newActive }),
-    });
-    if (!res.ok) throw new Error('Toggle failed');
-    await fetchSubs();
-    showToast(newActive ? t('toastActivated') : t('toastDeactivated'));
-  } catch (e) {
-    showToast(t('toastToggleFail'));
+  const active = !s.active;
+  if (updateSubs(subs => subs.map(x => x.id === id ? { ...x, active } : x))) {
+    showToast(active ? t('toastActivated') : t('toastDeactivated'));
   }
 }
 
-async function deleteSub(id) {
+function deleteSub(id) {
   if (!confirm(t('confirmDelete'))) return;
-  try {
-    await fetch(`${API}/subscriptions/${id}`, { method: 'DELETE' });
-    showToast(t('toastDeleted'));
-    await fetchSubs();
-  } catch (e) {
-    showToast(t('toastDeleteFail'));
-  }
+  if (updateSubs(subs => subs.filter(s => s.id !== id))) showToast(t('toastDeleted'));
 }
 
-async function deleteAll() {
-  const filtered = currentFilter === 'all'
-    ? subscriptions
-    : subscriptions.filter(s => s.category === currentFilter);
+function deleteAll() {
+  const ids = new Set(subscriptions
+    .filter(s => currentFilter === 'all' || s.category === currentFilter)
+    .map(s => s.id));
 
-  if (!filtered.length) {
+  if (!ids.size) {
     showToast(t('toastNoSubs'));
     return;
   }
   const msg = currentLang === 'en'
-    ? `Delete all ${filtered.length} subscriptions?`
-    : `총 ${filtered.length}개의 구독을 모두 삭제하시겠습니까?`;
+    ? `Delete all ${ids.size} subscriptions?`
+    : `총 ${ids.size}개의 구독을 모두 삭제하시겠습니까?`;
   if (!confirm(msg)) return;
-  try {
-    if (currentFilter === 'all') {
-      const res = await fetch(`${API}/subscriptions`, { method: 'DELETE' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    } else {
-      for (const s of filtered) {
-        await fetch(`${API}/subscriptions/${s.id}`, { method: 'DELETE' });
-      }
-    }
-    showToast(t('toastDeleteAll'));
-    await fetchSubs();
-  } catch (e) {
-    showToast(t('toastDeleteAllFail'));
+  if (updateSubs(subs => subs.filter(s => !ids.has(s.id)))) showToast(t('toastDeleteAll'));
+}
+
+// Export / Import
+function exportSubs() {
+  if (loadFailed) {
+    showToast(t('loadFail'));
+    return;
   }
+  const blob = new Blob([JSON.stringify(subscriptions, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'subscriptions.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast(t('toastExported'));
+}
+
+async function importSubs(event) {
+  const input = event.target;
+  const file = input.files[0];
+  if (!file) return;
+  let items;
+  try {
+    items = JSON.parse(await file.text());
+    if (!Array.isArray(items)) throw new Error('Not an array');
+  } catch (e) {
+    showToast(t('toastImportFail'));
+    return;
+  } finally {
+    input.value = '';
+  }
+
+  let added = 0;
+  const saved = updateSubs(subs => {
+    const next = [...subs];
+    for (const item of items) {
+      const sub = normalizeSub(item);
+      if (!sub || next.some(s => isSameSub(s, sub))) continue;
+      if (next.some(s => s.id === sub.id)) sub.id = generateId();
+      next.push(sub);
+      added++;
+    }
+    return next;
+  });
+  if (saved) showToast(t('toastImported')(added, items.length - added));
 }
 
 // Rendering
@@ -1108,19 +1162,19 @@ function render() {
     list.innerHTML = `
       <div class="empty-state">
         <div class="icon">📭</div>
-        <p>${t('empty')}</p>
+        <p>${t(loadFailed ? 'loadFail' : 'empty')}</p>
       </div>`;
   } else {
     list.innerHTML = filtered.map(s => {
       const billingDetail = currentLang === 'en'
-        ? `Billed on ${s.billingDay}${s.memo ? ' · ' + s.memo : ''}`
-        : `매월 ${s.billingDay}일 결제${s.memo ? ' · ' + s.memo : ''}`;
+        ? `Billed on ${s.billingDay}${s.memo ? ' · ' + escapeHtml(s.memo) : ''}`
+        : `매월 ${s.billingDay}일 결제${s.memo ? ' · ' + escapeHtml(s.memo) : ''}`;
       return `
       <div class="sub-card${s.active === false ? ' inactive' : ''}" style="animation-delay: ${filtered.indexOf(s) * 0.05}s">
-        <div class="sub-icon" style="background:${s.color}22; color:${s.color}">${s.emoji}</div>
+        <div class="sub-icon" style="background:${s.color}22; color:${s.color}">${escapeHtml(s.emoji)}</div>
         <div class="sub-info">
           <div class="sub-name">
-            ${s.name}
+            ${escapeHtml(s.name)}
             <span class="sub-category">${getCategoryLabel(s.category)}</span>
           </div>
           <div class="sub-detail">${billingDetail}</div>
@@ -1142,16 +1196,12 @@ function render() {
 }
 
 function updateSummary() {
-  let monthly = 0;
-  const activeSubs = subscriptions.filter(s => s.active !== false);
-  activeSubs.forEach(s => {
-    if (s.cycle === 'monthly') monthly += s.price;
-    else if (s.cycle === 'yearly') monthly += Math.round(s.price / 12);
-    else if (s.cycle === 'weekly') monthly += s.price * 4;
-  });
+  const activeSubs = subscriptions.filter(s => s.active);
+  const paymentsPerYear = { monthly: 12, yearly: 1, weekly: 52 };
+  const yearly = activeSubs.reduce((sum, s) => sum + s.price * paymentsPerYear[s.cycle], 0);
 
-  document.getElementById('totalMonthly').textContent = formatPrice(monthly);
-  document.getElementById('totalYearly').textContent = formatPrice(monthly * 12);
+  document.getElementById('totalMonthly').textContent = formatPrice(Math.round(yearly / 12));
+  document.getElementById('totalYearly').textContent = formatPrice(yearly);
   document.getElementById('totalCount').textContent = activeSubs.length;
   document.getElementById('inactiveCount').textContent = subscriptions.length - activeSubs.length;
 }
@@ -1240,6 +1290,12 @@ function toggleTheme() {
 })();
 
 // Helpers
+function escapeHtml(str) {
+  const div = document.createElement('div');
+  div.textContent = str;
+  return div.innerHTML;
+}
+
 function formatPrice(n) {
   return '₩' + n.toLocaleString('ko-KR');
 }
@@ -1271,7 +1327,10 @@ document.addEventListener('keydown', e => {
 })();
 
 // Init data
-fetchSubs();
+loadSubs();
+window.addEventListener('storage', e => {
+  if (e.key === STORAGE_KEY || e.key === null) loadSubs();
+});
 </script>
 </body>
 </html>
